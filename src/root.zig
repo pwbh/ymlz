@@ -670,12 +670,16 @@ pub fn Ymlz(comptime Destination: type) type {
 
             const key = tokens_iterator.next() orelse return error.KeyNotFound;
 
-            const value = tokens_iterator.next() orelse {
+            if (tokens_iterator.next() == null) {
                 return .{
                     .value = .{ .Simple = withoutQuotes(line) },
                     .raw = raw_line,
                 };
-            };
+            }
+
+            // Everything after the first ": " is the value, including any further ": "
+            // (for example inside a quoted string).
+            const value = line[key.len + 2 ..];
 
             return .{
                 .value = .{ .KV = .{ .key = key, .value = withoutQuotes(value) } },
@@ -862,6 +866,50 @@ test "should be able to ignore single quotes and double quotes" {
     try expect(std.mem.containsAtLeast(u8, result.one, 1, "testing without quotes"));
     try expect(std.mem.containsAtLeast(u8, result.second, 1, "trying to see if it will break"));
     try expect(std.mem.containsAtLeast(u8, result.three, 1, "hello world"));
+}
+
+test "should keep ': ' inside quoted values" {
+    const Subject = struct {
+        single: []const u8,
+        double: []const u8,
+    };
+
+    const content =
+        \\single: 'Option A: Enable feature'
+        \\double: "Note: keep the colon"
+    ;
+
+    var ymlz = try Ymlz(Subject).init(std.testing.allocator);
+    const result = try ymlz.loadRaw(content);
+    defer ymlz.deinit(result);
+
+    try std.testing.expectEqualStrings("Option A: Enable feature", result.single);
+    try std.testing.expectEqualStrings("Note: keep the colon", result.double);
+}
+
+test "should keep ': ' inside quoted values in arrays of structs" {
+    const Item = struct {
+        id: []const u8 = "",
+        label: []const u8 = "",
+    };
+
+    const Subject = struct {
+        items: []const Item = &.{},
+    };
+
+    const content =
+        \\items:
+        \\  - id: abc123
+        \\    label: 'Option A: Enable feature'
+    ;
+
+    var ymlz = try Ymlz(Subject).init(std.testing.allocator);
+    const result = try ymlz.loadRaw(content);
+    defer ymlz.deinit(result);
+
+    try expect(result.items.len == 1);
+    try std.testing.expectEqualStrings("abc123", result.items[0].id);
+    try std.testing.expectEqualStrings("Option A: Enable feature", result.items[0].label);
 }
 
 test "should be able to parse arrays of T" {
